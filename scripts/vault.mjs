@@ -34,9 +34,11 @@ const FORMAT_VERSION = 0x01;
 const SALT_LEN = 32;
 const IV_LEN = 12;
 const TAG_LEN = 16;
-const SCRYPT_N = 16384;
+const SCRYPT_N = 65536;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
+const SCRYPT_MAXMEM = 128 * 1024 * 1024;
+const VAULT_AAD = Buffer.concat([MAGIC_HEADER, Buffer.from([FORMAT_VERSION])]);
 
 const EXCLUDE_DIR_NAMES = new Set([
   'node_modules',
@@ -212,9 +214,10 @@ async function packVault() {
   const compressedData = zlib.gzipSync(Buffer.from(JSON.stringify(manifest), 'utf8'), { level: 9 });
   const salt = crypto.randomBytes(SALT_LEN);
   const iv = crypto.randomBytes(IV_LEN);
-  const key = crypto.scryptSync(password, salt, 32, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+  const key = crypto.scryptSync(password, salt, 32, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, maxmem: SCRYPT_MAXMEM });
 
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(VAULT_AAD);
   const ciphertext = Buffer.concat([cipher.update(compressedData), cipher.final()]);
   const tag = cipher.getAuthTag();
 
@@ -228,6 +231,9 @@ async function packVault() {
     ciphertext,
   ]);
 
+  if (fs.existsSync(vaultFilePath)) {
+    fs.rmSync(vaultFilePath, { force: true });
+  }
   fs.writeFileSync(vaultFilePath, vaultBuffer);
   if (fs.existsSync(defenseFilePath)) {
     fs.rmSync(defenseFilePath, { force: true });
@@ -262,7 +268,10 @@ async function unpackVault() {
   }
 
   if (!vaultBuffer.subarray(0, 8).equals(MAGIC_HEADER)) {
-    console.error('[CONTAINER CORRUPTED] Invalid vault magic header.');
+    console.error('\n===============================================================');
+    console.error(' [CONTAINER CORRUPTED] Invalid vault magic header.');
+    console.error(' Nice try... go get a life.');
+    console.error('===============================================================\n');
     process.exit(1);
   }
 
@@ -275,7 +284,10 @@ async function unpackVault() {
 
   const inHeaderAttempts = vaultBuffer.readUInt8(offset++);
   if (inHeaderAttempts >= 2) {
-    console.error('[LOCKED] Maximum failed attempts (2/2) reached. Vault container is scrambled.');
+    console.error('\n===============================================================');
+    console.error(' [LOCKED] Maximum failed attempts (2/2) reached. Vault container is scrambled.');
+    console.error(' Nice try, hacker... go get a life.');
+    console.error('===============================================================\n');
     process.exit(1);
   }
 
@@ -289,8 +301,9 @@ async function unpackVault() {
 
   let compressedData;
   try {
-    const key = crypto.scryptSync(password, salt, 32, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+    const key = crypto.scryptSync(password, salt, 32, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, maxmem: SCRYPT_MAXMEM });
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(VAULT_AAD);
     decipher.setAuthTag(tag);
     compressedData = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   } catch {
@@ -311,13 +324,19 @@ async function unpackVault() {
       try {
         fs.writeFileSync(defenseFilePath, JSON.stringify({ attempts: failedAttempts, timestamp: new Date().toISOString() }));
       } catch {}
-      console.error('\n[ACCESS DENIED] Attempt 1/2 failed. 1 attempt remaining before vault scrambles.');
+      console.error('\n===============================================================');
+      console.error(' [ACCESS DENIED] Attempt 1/2 failed. 1 attempt remaining before vault scrambles.');
+      console.error(' Nice try... go get a life.');
+      console.error('===============================================================\n');
     } else {
       try {
         fs.writeFileSync(vaultFilePath, crypto.randomBytes(vaultBuffer.length));
         if (fs.existsSync(defenseFilePath)) fs.rmSync(defenseFilePath, { force: true });
       } catch {}
-      console.error('\n[SECURITY TRIGGERED] Attempt 2/2 failed. Local vault container scrambled.');
+      console.error('\n===============================================================');
+      console.error(' [SECURITY TRIGGERED] Attempt 2/2 failed. Local vault container scrambled.');
+      console.error(' Nice try, hacker... go get a life.');
+      console.error('===============================================================\n');
     }
     process.exit(1);
   }
