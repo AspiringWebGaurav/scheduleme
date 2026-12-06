@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ScheduleMe",
+  "mainBinaryName": "scheduleme",
+  "version": "0.0.1",
+  "identifier": "com.scheduleme.app",
+  "build": {
+    "beforeDevCommand": "npm run dev:frontend --silent",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build:frontend",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null,
+      "capabilities": [
+        "default"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "publisher": "Gaurav Patil",
+    "copyright": "Copyright © 2026 Gaurav Patil (https://gauravpatil.site). All rights reserved.",
+    "license": "MIT",
+    "licenseFile": "agreement.txt",
+    "category": "Utility",
+    "shortDescription": "Lightweight Windows Shutdown Scheduler",
+    "longDescription": "ScheduleMe lets you arm a clean Windows shutdown in seconds and walk away, with silent tray auto-start and direct background updates.",
+    "targets": [
+      "nsis"
+    ],
+    "windows": {
+      "nsis": {
+        "template": "installer.nsi",
+        "compression": "none",
+        "installMode": "currentUser",
+        "languages": [
+          "English"
+        ],
+        "startMenuFolder": "ScheduleMe",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/uninstall.ico",
+        "headerImage": "icons/nsis-header.bmp",
+        "sidebarImage": "icons/nsis-sidebar.bmp",
+        "installerHooks": "hooks.nsh"
+      }
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

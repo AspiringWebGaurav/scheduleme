@@ -1,0 +1,51 @@
+{
+  "name": "scheduleme",
+  "private": true,
+  "version": "0.0.1",
+  "author": "Gaurav Patil",
+  "description": "ScheduleMe — Fast, lightweight Windows shutdown scheduler with silent tray auto-start and direct GPHost OTA updates",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:frontend": "vite",
+    "kill:dev": "node scripts/predev.mjs",
+    "build": "tauri build && node scripts/upload-base.mjs --local-only",
+    "build:frontend": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:ota": "node scripts/test-ota-e2e.mjs",
+    "test:playwright": "node scripts/test-playwright.mjs",
+    "test:nsis": "node scripts/test-nsis-e2e.mjs",
+    "test:code": "node scripts/test-code-safety.mjs",
+    "test:all": "npm run test:code && npm test && npm run test:ota && npm run test:playwright",
+    "tauri": "tauri",
+    "build:base": "npm run build && node scripts/upload-base.mjs",
+    "upload:base": "node scripts/upload-base.mjs",
+    "ship": "node scripts/ship.mjs",
+    "gphost:audit": "node scripts/audit-gphost.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "vault:pack": "node scripts/vault.mjs pack",
+    "vault:unpack": "node scripts/vault.mjs unpack",
+    "vault:status": "node scripts/vault.mjs status",
+    "rea": "npx -y rea-agents@6.7.0",
+    "rea:doctor": "node .local/scripts/rea-doctor.mjs"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/api": "^2.12.4",
+    "lucide-react": "^1.71.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "playwright": "^1.65.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.7"
+  }
+}

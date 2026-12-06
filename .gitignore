@@ -1,0 +1,182 @@
+# ==============================================================================
+# ScheduleMe — Production & Local-Only Privacy .gitignore
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Complete Local Private Workspace (.local/) & AI Agent Entrypoints (Vault Only)
+# ------------------------------------------------------------------------------
+.local/
+/.local/
+**/.local/**
+local/
+/local/
+**/local/**
+*.local
+*.local.*
+**/*.local
+AGENTS.md
+/AGENTS.md
+GEMINI.md
+/GEMINI.md
+PROJECT_RULES.md
+PROJECT_MAP.json
+/PROJECT_MAP.json
+project-map*.json
+.agents/
+/.agents/
+**/.agents/**
+.agent/
+/.agent/
+**/.agent/**
+*.agent
+*.agents
+.gemini/
+.antigravity/
+docs/
+/docs/
+**/docs/**
+reference/
+/reference/
+refrence/
+/refrence/
+
+# ------------------------------------------------------------------------------
+# 2. Scripts & Automation (Only Vault Runner Tracked on GitHub; All Else in Vault)
+# ------------------------------------------------------------------------------
+scripts/*
+!scripts/vault.mjs
+
+# ------------------------------------------------------------------------------
+# 3. Environment Files, Signing Keys, Credentials & Vault State
+# ------------------------------------------------------------------------------
+.env
+.env.*
+.env.local
+*.env
+*.env.*
+!.env.example
+.tauri/
+**/.tauri/**
+*.key
+*.key.pub
+*.pem
+*.crt
+*.cer
+*.der
+*.pfx
+*.p12
+*.keystore
+*.jks
+private.key
+signing.key
+minisign.key
+*.enc
+!scheduleme-vault.enc
+.vault/
+vault/
+.vault_attempts
+vault-restore/
+test-vault-verification/
+secrets/
+sensitive/
+
+# ------------------------------------------------------------------------------
+# 4. Dependencies, Frontend & Rust/Tauri Build Artifacts
+# ------------------------------------------------------------------------------
+node_modules/
+**/node_modules/**
+package-lock.json
+dist/
+/dist/
+build/
+/build/
+.output/
+.cache/
+.vite/
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+tsconfig.node.tsbuildinfo
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+**/*.rs.bk
+Cargo.lock.orig
+releases/
+/releases/
+staging/
+release/
+*.exe
+*.msi
+*.bin
+*.sig
+*.zip
+*.scheduleme.bin
+update*.scheduleme.bin
+scheduleme-dynamic-binaries/
+/scheduleme-dynamic-binaries/
+scheduleme-immutable-base/
+/scheduleme-immutable-base/
+all-base-app/
+/all-base-app/
+
+# ------------------------------------------------------------------------------
+# 5. Local Databases, Runtime State, Logs & Temp Files
+# ------------------------------------------------------------------------------
+*.redb
+*.redb-*
+*.db
+*.db-*
+*.db-wal
+*.db-shm
+*.sys
+*.pid
+*.seed
+*.pid.lock
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+temp-*/
+fresh-*/
+tmp/
+temp/
+*.tmp
+*.temp
+scratch/
+
+# ------------------------------------------------------------------------------
+# 6. Testing, Coverage, IDE & OS Artifacts
+# ------------------------------------------------------------------------------
+coverage/
+*.lcov
+.nyc_output/
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+playwright/.cache/
+.last-run.json
+.idea/
+*.sublime-project
+*.sublime-workspace
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/launch.json
+*.swp
+*.swo
+*.bak
+*.orig
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+

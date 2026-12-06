@@ -1,0 +1,67 @@
+SCHEDULEME - DEVELOPER LICENSE, PROBLEM STATEMENT & SOLUTION
+========================================================================
+Author & Developer: Gaurav Patil
+Official Site:      https://gauravpatil.site
+Product:            ScheduleMe for Windows (Shutdown & Reboot Scheduler)
+
+1. DEVELOPER LICENSE (PROPRIETARY PERSONAL / WORKSTATION GRANT)
+------------------------------------------------------------------------
+ScheduleMe is developed and published by Gaurav Patil. You are granted a
+non-exclusive, revocable license to install and run this software on your
+own personal or authorized Windows machines.
+
+You may not decompile, repackage, strip digital signatures, redistribute
+modified binaries, or resell ScheduleMe without written permission from
+the developer (Gaurav Patil).
+
+2. PROBLEM STATEMENT
+------------------------------------------------------------------------
+Shutting down or rebooting a Windows PC after a fixed time or exact clock
+hour is unnecessarily awkward and error-prone:
+- Built-in command-line flags (`shutdown /s /t ...`) require manual second
+  math, show no live countdown, and offer no warning popup before power-off.
+- Heavy third-party utilities poll the CPU/SSD continuously, stack overlap
+  timers that conflict with each other, or auto-guess "tomorrow" when you
+  mistype an already-passed clock time.
+- Unwarned forced power-off kills unsaved work, while sloppy installers
+  leave messy plaintext files and orphaned processes in AppData.
+
+3. THE SOLUTION (HOW SCHEDULEME WORKS)
+------------------------------------------------------------------------
+ScheduleMe solves this with a minimal, deterministic Windows utility:
+- Isolated Power Actions: Separate Shutdown (/s) and Reboot (/r) modes
+  with strictly 1 active timer at a time so actions never collide.
+- Future-Only Guard: Both the UI and Rust scheduler reject past times
+  immediately with a clear prompt instead of guessing tomorrow.
+- 30-Second Warning Gate: Before executing, a topmost warning popup gives
+  you an instant 1-click Cancel or immediate trigger option.
+- Zero Idle Wear: Uses a single Windows waitable timer & local embedded
+  `redb` database—no constant per-second disk writes or CPU polling.
+- Clean & Encrypted App Data: Only essential user files (`scheduleme.exe`,
+  `uninstall.exe`, and `scheduleme.db`) remain visible in AppData. Internal
+  updater, recovery, and diagnostics state are encrypted and stored inside
+  a protected hidden system folder (`.sys`).
+- Verified Silent Updates: Signed updates apply only when safe or idle,
+  preserving any running timer without terminal flashes.
+
+4. PRIVACY & TELEMETRY
+------------------------------------------------------------------------
+ScheduleMe operates 100% locally on your PC. Your scheduled timers, presets,
+and action history stay inside your local encrypted/binary storage and are
+never uploaded. Optional release manifest checks contact only the official
+release CDN over HTTPS without tracking or analytics.
+
+5. UNINSTALL & COMPLETE DATA REMOVAL
+------------------------------------------------------------------------
+- Standard Uninstall removes executables, shortcuts, and Windows startup
+  entries while preserving your local database (`scheduleme.db`) for
+  seamless reinstalls.
+- Checking "Delete app data" during uninstall removes all local databases
+  and protected internal state permanently.
+
+6. DISCLAIMER
+------------------------------------------------------------------------
+Provided "AS IS" without warranty. Save important documents before setting
+an unattended Shutdown or Reboot schedule. Developer (Gaurav Patil) is not
+liable for unsaved session data lost after an authorized scheduled timer
+completes.
