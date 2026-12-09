@@ -276,6 +276,7 @@ mod win {
             return;
         }
         crate::ota::notify_network_online();
+        crate::remote_control::notify_network_online();
     }
 
     pub fn spawn_listeners(app: AppHandle) {

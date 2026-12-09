@@ -3,6 +3,7 @@ import {
   Archive,
   Clock,
   Moon,
+  Radio,
   RefreshCw,
   SlidersHorizontal,
   SquareCheck,
@@ -53,6 +54,12 @@ export function Sidebar({
       label: 'History',
       tip: 'See past timers with how many minutes, time, and day.',
       icon: Archive,
+    },
+    {
+      id: 'remote',
+      label: 'Remote Task',
+      tip: 'View incoming remote commands triggered from GPOPS.',
+      icon: Radio,
     },
     {
       id: 'settings',

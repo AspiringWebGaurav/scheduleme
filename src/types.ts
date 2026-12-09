@@ -91,6 +91,16 @@ export interface HistoryItem {
   action?: PowerAction;
 }
 
+export interface RemoteCommandRecord {
+  id: string;
+  action: string;
+  delay_minutes: number;
+  status: 'armed' | 'completed' | 'cancelled' | 'expired' | string;
+  received_epoch_ms: number;
+  executed_epoch_ms: number | null;
+  message: string;
+}
+
 export interface AppBootstrap {
   version: string;
   device_name: string;
@@ -98,11 +108,12 @@ export interface AppBootstrap {
   settings: AppSettings;
   presets: PresetItem[];
   history: HistoryItem[];
+  remote_history: RemoteCommandRecord[];
   snapshot: SchedulerSnapshot;
   update_status: UpdateStatus;
 }
 
-export type NavTab = 'tasks' | 'presets' | 'history' | 'settings';
+export type NavTab = 'tasks' | 'presets' | 'history' | 'remote' | 'settings';
 
 export type ShutdownInputMode = 'countdown' | 'clock' | 'datetime';
 

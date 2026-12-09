@@ -1336,3 +1336,312 @@ fn test_multi_hop_ota_swap_preserves_applied_state_and_lkg_chain() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_remote_command_dry_run_lifecycle_stays_online_and_handles_expiry_and_cancel() {
+    use scheduleme_lib::remote_control::{
+        notify_remote_timer_finished, process_incoming_command, IncomingRemoteCommand,
+    };
+    use scheduleme_lib::scheduler::now_epoch_ms;
+
+    let (db, path) = temp_db("remote_lifecycle");
+    let sched = SchedulerEngine::new(db.clone(), None);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let hwid = db.get_or_create_device_hwid().unwrap();
+    let now = now_epoch_ms();
+
+    // 1. Expired delayed command (>120s past delay window) must be rejected as expired
+    rt.block_on(process_incoming_command(
+        None,
+        &db,
+        &sched,
+        &hwid,
+        IncomingRemoteCommand {
+            id: "cmd-expired-delay".to_string(),
+            action: "shutdown".to_string(),
+            delay_minutes: 5,
+            status: "pending".to_string(),
+            created_at: now.saturating_sub(600_000),
+            expires_at: now.saturating_sub(1_000),
+        },
+    ));
+    assert!(!sched.is_armed(), "Expired command must not arm scheduler");
+    let hist = db.list_remote_history().unwrap();
+    assert_eq!(
+        hist.iter().find(|r| r.id == "cmd-expired-delay").unwrap().status,
+        "expired"
+    );
+
+    // 2. Fresh immediate shutdown command arms timer, then trigger_now in dry-run completes without locking offline
+    rt.block_on(process_incoming_command(
+        None,
+        &db,
+        &sched,
+        &hwid,
+        IncomingRemoteCommand {
+            id: "cmd-dry-now".to_string(),
+            action: "shutdown".to_string(),
+            delay_minutes: 0,
+            status: "pending".to_string(),
+            created_at: now,
+            expires_at: now + 120_000,
+        },
+    ));
+    assert!(sched.is_armed());
+
+    let ran_real = sched.trigger_now(None, Some(PowerAction::Shutdown)).unwrap();
+    assert!(!ran_real, "Debug/test mode must run in dry-run mode");
+    assert!(!sched.is_armed());
+    let hist_after = db.list_remote_history().unwrap();
+    let rec = hist_after.iter().find(|r| r.id == "cmd-dry-now").unwrap();
+    assert_eq!(rec.status, "completed");
+    assert!(
+        rec.message.contains("remains online"),
+        "Dry-run completion must report PC remains online, got: {}",
+        rec.message
+    );
+
+    // 3. Armed remote timer cancelled via remote cancel command
+    rt.block_on(process_incoming_command(
+        None,
+        &db,
+        &sched,
+        &hwid,
+        IncomingRemoteCommand {
+            id: "cmd-delay-10".to_string(),
+            action: "shutdown".to_string(),
+            delay_minutes: 10,
+            status: "pending".to_string(),
+            created_at: now_epoch_ms(),
+            expires_at: now_epoch_ms() + 720_000,
+        },
+    ));
+    assert!(sched.is_armed());
+    rt.block_on(process_incoming_command(
+        None,
+        &db,
+        &sched,
+        &hwid,
+        IncomingRemoteCommand {
+            id: "cmd-cancel-10".to_string(),
+            action: "cancel".to_string(),
+            delay_minutes: 0,
+            status: "pending".to_string(),
+            created_at: now_epoch_ms(),
+            expires_at: now_epoch_ms() + 120_000,
+        },
+    ));
+    assert!(!sched.is_armed());
+
+    // 4. Overdue resume clears remote timer with missed-sleep cancellation
+    rt.block_on(process_incoming_command(
+        None,
+        &db,
+        &sched,
+        &hwid,
+        IncomingRemoteCommand {
+            id: "cmd-missed-sleep".to_string(),
+            action: "shutdown".to_string(),
+            delay_minutes: 1,
+            status: "pending".to_string(),
+            created_at: now_epoch_ms(),
+            expires_at: now_epoch_ms() + 180_000,
+        },
+    ));
+    assert!(sched.is_armed());
+    let snap = sched.snapshot();
+    let far_future = snap.target_epoch_ms.unwrap() + 120_000;
+    sched.reconcile_after_resume_with_now(None, far_future);
+    assert!(!sched.is_armed());
+    let hist_sleep = db.list_remote_history().unwrap();
+    let sleep_rec = hist_sleep.iter().find(|r| r.id == "cmd-missed-sleep").unwrap();
+    assert_eq!(sleep_rec.status, "cancelled");
+    assert!(sleep_rec.message.contains("asleep"));
+
+    // 5. Direct notify_remote_timer_finished with will_power_off=true still respects dry_run_mode
+    notify_remote_timer_finished(None, &db, &sched, "cmd-dry-now", "completed", true, None);
+    let hist_final = db.list_remote_history().unwrap();
+    let final_rec = hist_final.iter().find(|r| r.id == "cmd-dry-now").unwrap();
+    assert!(final_rec.message.contains("remains online"));
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn test_sse_session_timeout_and_live_command_and_attest_over_tcp() {
+    use scheduleme_lib::remote_control::{
+        process_incoming_command, run_sse_session, send_attest_to_base, CircuitBreaker,
+        CircuitState,
+    };
+    use scheduleme_lib::scheduler::now_epoch_ms;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        // 1. Hanging server on SSE connect -> connect_timeout trips CircuitBreaker
+        let hang_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hang_addr = hang_listener.local_addr().unwrap();
+        let hang_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            for _ in 0..2 {
+                if let Ok((sock, _)) = hang_listener.accept().await {
+                    held.push(sock);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        });
+
+        let tmp_db_path = std::env::temp_dir().join(format!(
+            "scheduleme-rc-test-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_db_path);
+        let db = ScheduleDb::open_at(&tmp_db_path).unwrap();
+        let sched = SchedulerEngine::new(db.clone(), None);
+        let hwid = db.get_or_create_device_hwid().unwrap();
+
+        let mut breaker = CircuitBreaker::new(2, 10_000);
+        let hang_base = format!("http://{}", hang_addr);
+        assert!(
+            !run_sse_session(
+                &hang_base,
+                None,
+                &db,
+                &sched,
+                &hwid,
+                Duration::from_millis(120),
+                Duration::from_millis(200),
+                &mut breaker,
+            )
+            .await
+        );
+        assert_eq!(breaker.consecutive_failures, 1);
+        assert_eq!(breaker.state, CircuitState::Closed);
+
+        assert!(
+            !run_sse_session(
+                &hang_base,
+                None,
+                &db,
+                &sched,
+                &hwid,
+                Duration::from_millis(120),
+                Duration::from_millis(200),
+                &mut breaker,
+            )
+            .await
+        );
+        assert!(matches!(breaker.state, CircuitState::Open { .. }));
+        hang_task.abort();
+
+        // 2. Live SSE server: keepalive + command event -> arms scheduler, then read_timeout closes cleanly
+        let sse_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sse_addr = sse_listener.local_addr().unwrap();
+        let now = now_epoch_ms();
+        let cmd_json = serde_json::json!({
+            "id": "cmd-sse-live-1",
+            "action": "shutdown",
+            "delay_minutes": 0,
+            "status": "pending",
+            "created_at": now,
+            "expires_at": now + 120_000
+        })
+        .to_string();
+
+        let sse_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = sse_listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(headers.as_bytes()).await;
+                let _ = sock.write_all(b": keepalive\n\n").await;
+                let ev = format!("event: command\ndata: {}\n\n", cmd_json);
+                let _ = sock.write_all(ev.as_bytes()).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        });
+
+        breaker.force_half_open();
+        let sse_base = format!("http://{}", sse_addr);
+        let ok = run_sse_session(
+            &sse_base,
+            None,
+            &db,
+            &sched,
+            &hwid,
+            Duration::from_secs(2),
+            Duration::from_millis(200),
+            &mut breaker,
+        )
+        .await;
+        assert!(ok, "SSE session should succeed before read timeout");
+        assert_eq!(breaker.state, CircuitState::Closed);
+        assert!(sched.is_armed(), "SSE command should arm scheduler");
+        let hist = db.list_remote_history().unwrap();
+        assert_eq!(
+            hist.iter().find(|r| r.id == "cmd-sse-live-1").unwrap().status,
+            "armed"
+        );
+        sse_task.abort();
+
+        // 3. Attest against local HTTP server: 500 -> Err(()), 200 -> Ok(Some(cmd))
+        let attest_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let attest_addr = attest_listener.local_addr().unwrap();
+        let attest_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = attest_listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+            if let Ok((mut sock, _)) = attest_listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = serde_json::json!({
+                    "success": true,
+                    "pending_command": {
+                        "id": "cmd-attest-1",
+                        "action": "cancel",
+                        "delay_minutes": 0,
+                        "status": "pending",
+                        "created_at": now,
+                        "expires_at": now + 120_000
+                    }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let attest_base = format!("http://{}", attest_addr);
+        assert!(send_attest_to_base(&attest_base, &db, &sched, &hwid)
+            .await
+            .is_err());
+        let pending = send_attest_to_base(&attest_base, &db, &sched, &hwid)
+            .await
+            .unwrap()
+            .expect("Should receive pending_command from 200 attest");
+        assert_eq!(pending.id, "cmd-attest-1");
+        process_incoming_command(None, &db, &sched, &hwid, pending).await;
+        assert!(
+            !sched.is_armed(),
+            "Cancel command from attest should disarm scheduler"
+        );
+        attest_task.abort();
+
+        let _ = std::fs::remove_file(tmp_db_path);
+    });
+}

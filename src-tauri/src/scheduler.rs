@@ -355,6 +355,7 @@ impl SchedulerEngine {
             }
             tray::sync_tray_with_snapshot(handle, &snap);
             let _ = handle.emit("scheduleme://state-changed", &snap);
+            crate::remote_control::notify_lifecycle_event();
             let _ = os_runtime::apply_adaptive_policy(
                 handle,
                 windows_ui::is_any_ui_visible(handle),
@@ -375,7 +376,7 @@ impl SchedulerEngine {
         app: Option<&AppHandle>,
         outcome_status: &str,
         fallback_action: Option<PowerAction>,
-    ) -> Result<(SchedulerSnapshot, PowerAction, Option<FocusConfig>), String> {
+    ) -> Result<(SchedulerSnapshot, PowerAction, Option<FocusConfig>, Option<String>), String> {
         let prev_timer = {
             let mut guard = self.state.lock().unwrap();
             guard.take()
@@ -399,9 +400,11 @@ impl SchedulerEngine {
         let prev_focus = prev_timer.as_ref().and_then(|t| t.focus.clone());
 
         let now = now_epoch_ms();
+        let mut remote_cmd_id = None;
         if let Some(t) = prev_timer {
             let secs = t.total_ms.div_ceil(1000).max(1);
             let mins = secs.div_ceil(60) as u32;
+            remote_cmd_id = t.source.strip_prefix("remote_gpops:").map(|s| s.to_string());
             let _ = self.db.record_history(&HistoryItem {
                 id: next_history_id(now),
                 started_epoch_ms: t.created_epoch_ms,
@@ -444,11 +447,25 @@ impl SchedulerEngine {
         } else {
             power::clear_completed_task_memory();
         }
-        Ok((snap, executed_action, prev_focus))
+        Ok((snap, executed_action, prev_focus, remote_cmd_id))
     }
 
     pub fn cancel(&self, app: Option<&AppHandle>) -> Result<SchedulerSnapshot, String> {
-        let (snap, _, _) = self.clear_task_state_and_ram(app, "cancelled", None)?;
+        let (snap, _, _, remote_cmd_id) = self.clear_task_state_and_ram(app, "cancelled", None)?;
+        if let Some(cmd_id) = remote_cmd_id {
+            crate::remote_control::notify_remote_timer_finished(
+                app,
+                &self.db,
+                self,
+                &cmd_id,
+                "cancelled",
+                false,
+                None,
+            );
+        }
+        if app.is_some() {
+            crate::remote_control::notify_lifecycle_event();
+        }
         Ok(snap)
     }
 
@@ -457,18 +474,80 @@ impl SchedulerEngine {
         app: Option<&AppHandle>,
         requested_action: Option<PowerAction>,
     ) -> Result<bool, String> {
-        let (_snap, actual_action, prev_focus) =
+        let (_snap, actual_action, prev_focus, remote_cmd_id) =
             self.clear_task_state_and_ram(app, "completed", requested_action)?;
 
-        let ran_real = match actual_action {
+        let will_power_off = !power::is_dry_run_mode()
+            && match actual_action {
+                PowerAction::Focus => matches!(
+                    prev_focus.as_ref().map(|f| f.end_action).unwrap_or_default(),
+                    FocusEndAction::Shutdown | FocusEndAction::Reboot
+                ),
+                PowerAction::Shutdown | PowerAction::Reboot => true,
+            };
+
+        if will_power_off {
+            if let Some(ref cmd_id) = remote_cmd_id {
+                crate::remote_control::notify_remote_timer_finished(
+                    app,
+                    &self.db,
+                    self,
+                    cmd_id,
+                    "completed",
+                    true,
+                    None,
+                );
+            }
+        }
+
+        let exec_res = match actual_action {
             PowerAction::Focus => match prev_focus.map(|f| f.end_action).unwrap_or_default() {
-                FocusEndAction::RestoreOnly => false,
-                FocusEndAction::Sleep => power::execute_windows_sleep()?,
-                FocusEndAction::Shutdown => power::execute_windows_power_action(PowerAction::Shutdown)?,
-                FocusEndAction::Reboot => power::execute_windows_power_action(PowerAction::Reboot)?,
+                FocusEndAction::RestoreOnly => Ok(false),
+                FocusEndAction::Sleep => power::execute_windows_sleep(),
+                FocusEndAction::Shutdown => power::execute_windows_power_action(PowerAction::Shutdown),
+                FocusEndAction::Reboot => power::execute_windows_power_action(PowerAction::Reboot),
             },
-            other => power::execute_windows_power_action(other)?,
+            other => power::execute_windows_power_action(other),
         };
+
+        let ran_real = match exec_res {
+            Ok(ran) => ran,
+            Err(e) => {
+                if let Some(ref cmd_id) = remote_cmd_id {
+                    crate::remote_control::notify_remote_timer_finished(
+                        app,
+                        &self.db,
+                        self,
+                        cmd_id,
+                        "cancelled",
+                        false,
+                        Some(&format!("Power action failed: {}", e)),
+                    );
+                }
+                if app.is_some() {
+                    crate::remote_control::notify_lifecycle_event();
+                }
+                return Err(e);
+            }
+        };
+
+        if !will_power_off {
+            if let Some(ref cmd_id) = remote_cmd_id {
+                crate::remote_control::notify_remote_timer_finished(
+                    app,
+                    &self.db,
+                    self,
+                    cmd_id,
+                    "completed",
+                    false,
+                    None,
+                );
+            }
+            if app.is_some() {
+                crate::remote_control::notify_lifecycle_event();
+            }
+        }
+
         if let Some(handle) = app {
             if actual_action.is_focus() {
                 let _ = handle.emit("scheduleme://focus-completed", ran_real);
@@ -503,7 +582,22 @@ impl SchedulerEngine {
             let overdue_ms = now.saturating_sub(timer.target_epoch_ms);
             if overdue_ms > 60_000 {
                 // Deadline passed long ago while system was suspended -> clear safely rather than surprising user on wake
-                let _ = self.clear_task_state_and_ram(app, "missed_sleep", None);
+                if let Ok((_, _, _, Some(cmd_id))) =
+                    self.clear_task_state_and_ram(app, "missed_sleep", None)
+                {
+                    crate::remote_control::notify_remote_timer_finished(
+                        app,
+                        &self.db,
+                        self,
+                        &cmd_id,
+                        "cancelled",
+                        false,
+                        Some("Missed deadline while PC was asleep"),
+                    );
+                }
+                if app.is_some() {
+                    crate::remote_control::notify_lifecycle_event();
+                }
                 return;
             }
         }

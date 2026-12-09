@@ -6,6 +6,7 @@ pub mod os_events;
 pub mod os_runtime;
 pub mod ota;
 pub mod power;
+pub mod remote_control;
 pub mod remote_task;
 pub mod scheduler;
 pub mod secure_store;
@@ -13,7 +14,10 @@ pub mod suite_tray_order;
 pub mod tray;
 pub mod windows_ui;
 
-use db::{AppSettings, FocusConfig, HistoryItem, PowerAction, PresetItem, ScheduleDb};
+use db::{
+    AppSettings, FocusConfig, HistoryItem, PowerAction, PresetItem, RemoteCommandRecord,
+    ScheduleDb,
+};
 use scheduler::{now_epoch_ms, resolve_today_clock_epoch_ms, SchedulerEngine, SchedulerSnapshot};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -26,6 +30,7 @@ pub struct AppBootstrap {
     pub settings: AppSettings,
     pub presets: Vec<PresetItem>,
     pub history: Vec<HistoryItem>,
+    pub remote_history: Vec<RemoteCommandRecord>,
     pub snapshot: SchedulerSnapshot,
     pub update_status: ota::UpdateStatus,
 }
@@ -37,6 +42,7 @@ pub fn build_bootstrap_data(
     let settings = db.get_settings()?;
     let presets = db.list_presets()?;
     let history = db.list_history()?;
+    let remote_history = db.list_remote_history()?;
     let snapshot = scheduler.snapshot();
     let device_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
     Ok(AppBootstrap {
@@ -46,6 +52,7 @@ pub fn build_bootstrap_data(
         settings,
         presets,
         history,
+        remote_history,
         snapshot,
         update_status: ota::get_status(),
     })
@@ -327,6 +334,25 @@ fn clear_history(db: State<'_, ScheduleDb>) -> Result<Vec<HistoryItem>, String> 
 }
 
 #[tauri::command]
+fn list_remote_history(db: State<'_, ScheduleDb>) -> Result<Vec<RemoteCommandRecord>, String> {
+    db.list_remote_history()
+}
+
+#[tauri::command]
+fn clear_remote_history(db: State<'_, ScheduleDb>) -> Result<Vec<RemoteCommandRecord>, String> {
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = db;
+        return Err("Clearing remote logs is disabled in production".to_string());
+    }
+    #[cfg(debug_assertions)]
+    {
+        db.clear_remote_history()?;
+        db.list_remote_history()
+    }
+}
+
+#[tauri::command]
 fn wipe_all_local_data(
     app: AppHandle,
     db: State<'_, ScheduleDb>,
@@ -388,6 +414,7 @@ async fn check_updates_now(app: AppHandle) -> ota::UpdateStatus {
 #[tauri::command]
 fn notify_ui_opened() {
     ota::notify_window_opened();
+    remote_control::notify_lifecycle_event();
 }
 
 #[tauri::command]
@@ -705,6 +732,8 @@ pub fn run() {
             list_history,
             delete_history_item,
             clear_history,
+            list_remote_history,
+            clear_remote_history,
             wipe_all_local_data,
             update_settings,
             save_mode_draft,
@@ -731,6 +760,7 @@ pub fn run() {
             os_events::spawn_system_listeners(handle.clone());
             scheduler.spawn_loop(handle.clone());
             ota::spawn_background_ota_loop(handle.clone());
+            remote_control::start_remote_listener(handle.clone(), db.clone(), scheduler.clone());
 
             let db_probe = db.clone();
             let sched_probe = scheduler.clone();

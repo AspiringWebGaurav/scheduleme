@@ -6,6 +6,7 @@ import type {
   HistoryItem,
   PowerAction,
   PresetItem,
+  RemoteCommandRecord,
   RunningAppInfo,
   SchedulerSnapshot,
   ShutdownDraft,
@@ -76,6 +77,8 @@ export const api = {
   listHistory: () => invoke<HistoryItem[]>('list_history'),
   deleteHistoryItem: (id: string) => invoke<HistoryItem[]>('delete_history_item', { id }),
   clearHistory: () => invoke<HistoryItem[]>('clear_history'),
+  listRemoteHistory: () => invoke<RemoteCommandRecord[]>('list_remote_history'),
+  clearRemoteHistory: () => invoke<RemoteCommandRecord[]>('clear_remote_history'),
   wipeAllLocalData: () => invoke<AppBootstrap>('wipe_all_local_data'),
   updateSettings: (settings: AppSettings) =>
     invoke<AppSettings>('update_settings', { settings }),

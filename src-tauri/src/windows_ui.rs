@@ -222,8 +222,13 @@ fn apply_window_frame_style(win: &WebviewWindow) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Foundation::HWND;
+        #[cfg(not(debug_assertions))]
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetSystemMenu, RemoveMenu, MF_BYCOMMAND, SC_MOVE, SC_SIZE,
+        };
+        #[cfg(debug_assertions)]
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetSystemMenu, RemoveMenu, MF_BYCOMMAND, SC_SIZE,
         };
 
         if let Ok(hwnd) = win.hwnd() {
@@ -232,6 +237,7 @@ fn apply_window_frame_style(win: &WebviewWindow) {
             unsafe {
                 let hmenu = GetSystemMenu(raw_hwnd, 0);
                 if !hmenu.is_null() {
+                    #[cfg(not(debug_assertions))]
                     let _ = RemoveMenu(hmenu, SC_MOVE, MF_BYCOMMAND);
                     let _ = RemoveMenu(hmenu, SC_SIZE, MF_BYCOMMAND);
                 }

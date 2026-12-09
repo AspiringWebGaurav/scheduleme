@@ -8,9 +8,11 @@ const ACTIVE_TIMER_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("a
 const PRESETS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("presets");
 const SETTINGS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("settings");
 const HISTORY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("history");
+const REMOTE_HISTORY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("remote_history");
 
 const CURRENT_TIMER_KEY: &str = "current";
 const APP_SETTINGS_KEY: &str = "app";
+const DEVICE_HWID_KEY: &str = "device_hwid";
 const MAX_HISTORY_ITEMS: usize = 200;
 
 static HISTORY_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -105,6 +107,17 @@ pub struct HistoryItem {
     pub status: String,
     #[serde(default)]
     pub action: PowerAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoteCommandRecord {
+    pub id: String,
+    pub action: String,
+    pub delay_minutes: u32,
+    pub status: String,
+    pub received_epoch_ms: u64,
+    pub executed_epoch_ms: Option<u64>,
+    pub message: String,
 }
 
 pub fn next_history_id(epoch_ms: u64) -> String {
@@ -254,6 +267,7 @@ impl ScheduleDb {
             let (loaded_settings, loaded_presets) = {
                 let _ = write_txn.open_table(ACTIVE_TIMER_TABLE);
                 let _ = write_txn.open_table(HISTORY_TABLE);
+                let _ = write_txn.open_table(REMOTE_HISTORY_TABLE);
                 let mut presets = write_txn
                     .open_table(PRESETS_TABLE)
                     .map_err(|e| format!("DB presets table error: {}", e))?;
@@ -621,6 +635,22 @@ impl ScheduleDb {
                 let _ = history.remove(k.as_str());
             }
 
+            #[cfg(debug_assertions)]
+            {
+                let mut remote_history = write_txn
+                    .open_table(REMOTE_HISTORY_TABLE)
+                    .map_err(|e| format!("DB remote_history open error: {}", e))?;
+                let r_keys: Vec<String> = remote_history
+                    .iter()
+                    .map_err(|e| format!("DB remote_history iterate error: {}", e))?
+                    .flatten()
+                    .map(|(k, _)| k.value().to_string())
+                    .collect();
+                for k in r_keys {
+                    let _ = remote_history.remove(k.as_str());
+                }
+            }
+
             let mut presets = write_txn
                 .open_table(PRESETS_TABLE)
                 .map_err(|e| format!("DB presets open error: {}", e))?;
@@ -656,6 +686,147 @@ impl ScheduleDb {
             guard.settings = AppSettings::default();
             guard.presets = reset_presets;
         }
+        Ok(())
+    }
+
+    pub fn get_or_create_device_hwid(&self) -> Result<String, String> {
+        if let Ok(read_txn) = self.db.begin_read() {
+            if let Ok(tbl) = read_txn.open_table(SETTINGS_TABLE) {
+                if let Ok(Some(val)) = tbl.get(DEVICE_HWID_KEY) {
+                    let existing = String::from_utf8_lossy(val.value()).trim().to_string();
+                    if existing.starts_with("SCHD-") && existing.len() == 24 {
+                        return Ok(existing);
+                    }
+                }
+            }
+        }
+
+        let seed = format!(
+            "{}-{}-{}",
+            std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINPC".to_string()),
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(seed.as_bytes());
+        let hex: String = digest.iter().take(8).map(|b| format!("{:02X}", b)).collect();
+        let hwid = format!(
+            "SCHD-{}-{}-{}-{}",
+            &hex[0..4],
+            &hex[4..8],
+            &hex[8..12],
+            &hex[12..16]
+        );
+
+        let write_txn = self.db.begin_write().map_err(|e| format!("DB write error: {}", e))?;
+        {
+            let mut tbl = write_txn
+                .open_table(SETTINGS_TABLE)
+                .map_err(|e| format!("DB settings open error: {}", e))?;
+            let _ = tbl.insert(DEVICE_HWID_KEY, hwid.as_bytes());
+        }
+        write_txn.commit().map_err(|e| format!("DB commit error: {}", e))?;
+        Ok(hwid)
+    }
+
+    pub fn has_remote_command(&self, id: &str) -> bool {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return false;
+        };
+        let Ok(table) = read_txn.open_table(REMOTE_HISTORY_TABLE) else {
+            return false;
+        };
+        let Ok(iter) = table.iter() else {
+            return false;
+        };
+        for entry in iter.flatten() {
+            if let Ok(rec) = serde_json::from_slice::<RemoteCommandRecord>(entry.1.value()) {
+                if rec.id == id {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn upsert_remote_history(&self, item: &RemoteCommandRecord) -> Result<(), String> {
+        let key = format!("{:016}_{}", item.received_epoch_ms, item.id);
+        let bytes = serde_json::to_vec(item).map_err(|e| format!("Serialize error: {}", e))?;
+        let write_txn = self.db.begin_write().map_err(|e| format!("DB write error: {}", e))?;
+        {
+            let mut table = write_txn
+                .open_table(REMOTE_HISTORY_TABLE)
+                .map_err(|e| format!("DB remote_history open error: {}", e))?;
+
+            let mut existing_key: Option<String> = None;
+            if let Ok(iter) = table.iter() {
+                for entry in iter.flatten() {
+                    if let Ok(rec) = serde_json::from_slice::<RemoteCommandRecord>(entry.1.value()) {
+                        if rec.id == item.id {
+                            existing_key = Some(entry.0.value().to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+            let target_key = existing_key.unwrap_or(key);
+            table
+                .insert(target_key.as_str(), bytes.as_slice())
+                .map_err(|e| format!("DB insert remote_history error: {}", e))?;
+
+            let count = table.len().unwrap_or(0) as usize;
+            if count > MAX_HISTORY_ITEMS {
+                let overflow = count - MAX_HISTORY_ITEMS;
+                let mut old_keys = Vec::with_capacity(overflow);
+                if let Ok(iter) = table.iter() {
+                    for entry in iter.take(overflow).flatten() {
+                        old_keys.push(entry.0.value().to_string());
+                    }
+                }
+                for k in old_keys {
+                    let _ = table.remove(k.as_str());
+                }
+            }
+        }
+        write_txn.commit().map_err(|e| format!("DB commit error: {}", e))?;
+        Ok(())
+    }
+
+    pub fn list_remote_history(&self) -> Result<Vec<RemoteCommandRecord>, String> {
+        let read_txn = self.db.begin_read().map_err(|e| format!("DB read error: {}", e))?;
+        let table = read_txn
+            .open_table(REMOTE_HISTORY_TABLE)
+            .map_err(|e| format!("DB remote_history open error: {}", e))?;
+
+        let mut items = Vec::new();
+        for entry in table.iter().map_err(|e| format!("DB iterate error: {}", e))?.rev() {
+            let (_, val) = entry.map_err(|e| format!("DB entry error: {}", e))?;
+            if let Ok(item) = serde_json::from_slice::<RemoteCommandRecord>(val.value()) {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn clear_remote_history(&self) -> Result<(), String> {
+        let write_txn = self.db.begin_write().map_err(|e| format!("DB write error: {}", e))?;
+        {
+            let mut table = write_txn
+                .open_table(REMOTE_HISTORY_TABLE)
+                .map_err(|e| format!("DB remote_history open error: {}", e))?;
+            let keys: Vec<String> = table
+                .iter()
+                .map_err(|e| format!("DB iterate error: {}", e))?
+                .flatten()
+                .map(|(k, _)| k.value().to_string())
+                .collect();
+            for k in keys {
+                let _ = table.remove(k.as_str());
+            }
+        }
+        write_txn.commit().map_err(|e| format!("DB commit error: {}", e))?;
         Ok(())
     }
 }

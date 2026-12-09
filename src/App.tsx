@@ -5,6 +5,7 @@ import { api, readInjectedBootstrap } from './api';
 import { HoverTip, HoverTipProvider } from './components/HoverTip';
 import { HistoryView } from './components/HistoryView';
 import { PresetsView } from './components/PresetsView';
+import { RemoteTaskView } from './components/RemoteTaskView';
 import { SettingsView } from './components/SettingsView';
 import {
   defaultClockValue,
@@ -28,7 +29,7 @@ import type {
   UpdateStatus,
 } from './types';
 
-const VALID_TABS: readonly NavTab[] = ['tasks', 'presets', 'history', 'settings'];
+const VALID_TABS: readonly NavTab[] = ['tasks', 'presets', 'history', 'remote', 'settings'];
 const DEV_TAB_STORAGE_KEY = 'scheduleme.dev.activeTab';
 const ACTION_DRAFTS_KEY = 'scheduleme.draft.actions';
 const PRESETS_DRAFT_KEY = 'scheduleme.draft.presets';
@@ -387,6 +388,12 @@ function MainApp() {
       });
     });
 
+    const unlistenRemote = listen<boolean>('remote-history-updated', () => {
+      void api.listRemoteHistory().then((remote_history) => {
+        setBoot((prev) => (prev ? { ...prev, remote_history } : prev));
+      });
+    });
+
     return () => {
       if (sidebarHideTimerRef.current !== null) {
         window.clearTimeout(sidebarHideTimerRef.current);
@@ -398,6 +405,7 @@ function MainApp() {
       void unlistenFocusDone.then((u) => u());
       void unlistenOta.then((u) => u());
       void unlistenOtaProgress.then((u) => u());
+      void unlistenRemote.then((u) => u());
     };
   }, []);
 
@@ -721,6 +729,13 @@ function MainApp() {
     });
   }
 
+  async function handleClearRemoteHistory() {
+    await withGlobalLoading('Clearing remote history', async () => {
+      const remote_history = await api.clearRemoteHistory();
+      setBoot((prev) => (prev ? { ...prev, remote_history } : prev));
+    });
+  }
+
   async function handleWipeAllData() {
     for (const act of ['shutdown', 'reboot', 'focus'] as PowerAction[]) {
       const t = draftSaveTimersRef.current[act];
@@ -783,7 +798,12 @@ function MainApp() {
       />
 
       <main className="flex-1 h-full flex flex-col min-w-0">
-        <div className="h-8 px-4 flex items-center justify-between shrink-0 select-none">
+        <div
+          {...(import.meta.env.DEV ? { 'data-tauri-drag-region': '' } : {})}
+          className={`h-8 px-4 flex items-center justify-between shrink-0 select-none ${
+            import.meta.env.DEV ? 'cursor-grab active:cursor-grabbing' : ''
+          }`}
+        >
           <GlobalLoader
             visible={loadingTasks.length > 0}
             label={loadingTasks[loadingTasks.length - 1]?.label ?? 'Loading'}
@@ -851,6 +871,15 @@ function MainApp() {
               darkMode={darkMode}
               onDeleteEntry={handleDeleteHistoryItem}
               onClearAll={handleClearHistory}
+            />
+          )}
+
+          {tab === 'remote' && (
+            <RemoteTaskView
+              remoteHistory={boot.remote_history ?? []}
+              deviceName={boot.device_name}
+              darkMode={darkMode}
+              onClearAll={handleClearRemoteHistory}
             />
           )}
 
