@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { X } from 'lucide-react';
 import { api, readInjectedBootstrap } from './api';
@@ -13,10 +13,7 @@ import {
 } from './components/ShutdownView';
 import { Sidebar } from './components/Sidebar';
 import { GlobalLoader } from './components/Spinner';
-
-const WarningPopup = lazy(() =>
-  import('./components/WarningPopup').then((m) => ({ default: m.WarningPopup }))
-);
+import { WarningPopup } from './components/WarningPopup';
 import type {
   AppBootstrap,
   AppSettings,
@@ -878,11 +875,7 @@ export default function App() {
   const params = new URLSearchParams(window.location.search);
   const view = params.get('view');
   if (view === 'warning') {
-    return (
-      <Suspense fallback={null}>
-        <WarningPopup />
-      </Suspense>
-    );
+    return <WarningPopup />;
   }
   return <MainApp />;
 }

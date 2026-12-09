@@ -27,25 +27,55 @@ export function WarningPopup() {
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    const applyBootstrap = (boot: Awaited<ReturnType<typeof api.getBootstrap>>) => {
+      setSnapshot(boot.snapshot);
+      setDarkMode(boot.settings.dark_mode);
+      setShowHoverTips(Boolean(boot.settings.show_hover_tips));
+      if (boot.snapshot.target_epoch_ms) {
+        setRemainingSec(
+          Math.max(0, Math.ceil((boot.snapshot.target_epoch_ms - Date.now()) / 1000))
+        );
+      }
+    };
+
+    const refreshBootstrap = () => {
+      void api.getBootstrap().then(applyBootstrap).catch(() => {});
+    };
+
+    (
+      window as unknown as { __schedulemeRefreshWarning?: () => void }
+    ).__schedulemeRefreshWarning = refreshBootstrap;
+
     const injected = readInjectedBootstrap();
     if (!injected) {
-      void api.getBootstrap().then((boot) => {
-        setSnapshot(boot.snapshot);
-        setDarkMode(boot.settings.dark_mode);
-        setShowHoverTips(Boolean(boot.settings.show_hover_tips));
-        if (boot.snapshot.target_epoch_ms) {
-          setRemainingSec(
-            Math.max(0, Math.ceil((boot.snapshot.target_epoch_ms - Date.now()) / 1000))
-          );
-        }
-      });
+      refreshBootstrap();
     }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshBootstrap();
+      }
+    };
+    const handleFocus = () => {
+      refreshBootstrap();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
 
     const unlistenPromise = listen<SchedulerSnapshot>('scheduleme://state-changed', (ev) => {
       setSnapshot(ev.payload);
+      if (ev.payload.target_epoch_ms) {
+        setRemainingSec(
+          Math.max(0, Math.ceil((ev.payload.target_epoch_ms - Date.now()) / 1000))
+        );
+      }
     });
 
     return () => {
+      delete (window as unknown as { __schedulemeRefreshWarning?: () => void })
+        .__schedulemeRefreshWarning;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
       void unlistenPromise.then((u) => u());
     };
   }, []);

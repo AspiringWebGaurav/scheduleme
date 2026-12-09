@@ -343,8 +343,14 @@ impl SchedulerEngine {
         self.notify.notify_one();
 
         let snap = self.snapshot();
+        {
+            let mut w = self.warning_active.lock().unwrap();
+            *w = snap.in_warning;
+        }
         if let Some(handle) = app {
-            if !snap.in_warning {
+            if snap.in_warning {
+                windows_ui::open_warning_window(handle);
+            } else {
                 windows_ui::close_warning_window(handle);
             }
             tray::sync_tray_with_snapshot(handle, &snap);
@@ -659,7 +665,7 @@ impl SchedulerEngine {
                 tray::sync_tray_with_snapshot(app, &snap);
                 let _ = app.emit("scheduleme://state-changed", &snap);
                 windows_ui::open_warning_window(app);
-            } else if !windows_ui::is_warning_visible(app) {
+            } else if !windows_ui::is_warning_visible(app) && !windows_ui::is_warning_reveal_pending() {
                 // Self-heal if warning failed initial reveal or was hidden/minimized while still in danger window
                 windows_ui::open_warning_window(app);
             }

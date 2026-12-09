@@ -4,9 +4,24 @@ use crate::os_runtime;
 use crate::ota;
 use crate::power;
 use crate::scheduler::SchedulerEngine;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+static WARNING_PENDING_REVEAL_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn epoch_ms_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn is_warning_reveal_pending() -> bool {
+    let until = WARNING_PENDING_REVEAL_UNTIL_MS.load(Ordering::Acquire);
+    until > 0 && epoch_ms_now() < until
+}
 
 pub fn is_main_visible(app: &AppHandle) -> bool {
     app.get_webview_window("main")
@@ -249,6 +264,7 @@ fn reveal_window_on_main(app: &AppHandle, label: &str, refocus_if_visible: bool)
         return;
     }
     if label == "warning" {
+        WARNING_PENDING_REVEAL_UNTIL_MS.store(0, Ordering::Release);
         if !is_scheduler_in_warning(app) {
             return;
         }
@@ -293,7 +309,7 @@ pub fn reveal_window(app: &AppHandle, label: &str) {
 }
 
 fn spawn_reveal_fallback(app: AppHandle, label: &'static str) {
-    let delay_ms = if label == "warning" { 350 } else { 650 };
+    let delay_ms = if label == "warning" { 750 } else { 650 };
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         let app_handle = app.clone();
@@ -504,9 +520,13 @@ pub fn trim_hidden_main_memory(app: &AppHandle) {
     }
 }
 
-pub fn open_main_window(app: &AppHandle) {
-    if app.get_webview_window("warning").is_some() {
-        open_warning_window(app);
+fn open_main_window_on_main(app: &AppHandle) {
+    if is_scheduler_in_warning(app)
+        || app
+            .get_webview_window("warning")
+            .is_some_and(|w| w.is_visible().unwrap_or(false))
+    {
+        open_warning_window_on_main(app);
         return;
     }
 
@@ -590,6 +610,13 @@ pub fn open_main_window(app: &AppHandle) {
     }
 }
 
+pub fn open_main_window(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        open_main_window_on_main(&app_handle);
+    });
+}
+
 /// Hides window to tray, suspends WebView2 GPU/JS memory & trims standby RAM while preserving instant reopen.
 fn close_main_window_on_main(app: &AppHandle) {
     ota::set_main_ui_active(false);
@@ -630,8 +657,10 @@ fn open_warning_window_on_main(app: &AppHandle) {
     let _ = os_runtime::apply_adaptive_policy(app, true, true, true);
 
     if let Some(win) = app.get_webview_window("warning") {
+        WARNING_PENDING_REVEAL_UNTIL_MS.store(0, Ordering::Release);
         let was_visible = win.is_visible().unwrap_or(false);
         let was_minimized = win.is_minimized().unwrap_or(false);
+        resume_webview_instant(&win);
         if was_minimized {
             let _ = win.unminimize();
         }
@@ -648,41 +677,58 @@ fn open_warning_window_on_main(app: &AppHandle) {
         if let Some(scheduler) = app.try_state::<SchedulerEngine>() {
             let _ = app.emit("scheduleme://state-changed", &scheduler.snapshot());
         }
+        let _ = win.eval("window.__schedulemeRefreshWarning && window.__schedulemeRefreshWarning();");
         return;
     }
 
     let (init_script, bg_color) = prepare_initial_window_payload(app);
 
-    let builder = WebviewWindowBuilder::new(
-        app,
-        "warning",
-        WebviewUrl::App("index.html?view=warning".into()),
-    )
-    .title("ScheduleMe — Shutdown Soon")
-    .inner_size(430.0, 232.0)
-    .resizable(false)
-    .maximizable(false)
-    .minimizable(false)
-    .decorations(false)
-    .always_on_top(true)
-    .shadow(true)
-    .background_color(bg_color)
-    .center()
-    .visible(false)
-    .focused(true)
-    .devtools(cfg!(debug_assertions))
-    .zoom_hotkeys_enabled(cfg!(debug_assertions))
-    .disable_drag_drop_handler()
-    .initialization_script(&init_script);
+    let build_warning_window = || {
+        let builder = WebviewWindowBuilder::new(
+            app,
+            "warning",
+            WebviewUrl::App("index.html?view=warning".into()),
+        )
+        .title("ScheduleMe — Shutdown Soon")
+        .inner_size(430.0, 232.0)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .shadow(true)
+        .background_color(bg_color)
+        .center()
+        .visible(false)
+        .focused(true)
+        .devtools(cfg!(debug_assertions))
+        .zoom_hotkeys_enabled(cfg!(debug_assertions))
+        .disable_drag_drop_handler()
+        .initialization_script(&init_script);
 
-    #[cfg(target_os = "windows")]
-    let builder = if let Some(gpu_args) = os_runtime::webview_gpu_args_for_current_system() {
-        builder.additional_browser_args(gpu_args)
-    } else {
-        builder
+        #[cfg(target_os = "windows")]
+        let builder = if let Some(gpu_args) = os_runtime::webview_gpu_args_for_current_system() {
+            builder.additional_browser_args(gpu_args)
+        } else {
+            builder
+        };
+
+        builder.build()
     };
 
-    if let Ok(win) = builder.build() {
+    let win_res = match build_warning_window() {
+        Ok(w) => Ok(w),
+        Err(first_err) => {
+            eprintln!("[ScheduleMe] Warning window build failed, retrying once: {}", first_err);
+            if let Some(stale) = app.get_webview_window("warning") {
+                let _ = stale.destroy();
+            }
+            build_warning_window()
+        }
+    };
+
+    if let Ok(win) = win_res {
+        WARNING_PENDING_REVEAL_UNTIL_MS.store(epoch_ms_now().saturating_add(1200), Ordering::Release);
         apply_webview_mode(&win, app, "warning");
         let app_handle = app.clone();
         let win_handle = win.clone();
@@ -712,8 +758,11 @@ pub fn open_warning_window(app: &AppHandle) {
 }
 
 fn close_warning_window_on_main(app: &AppHandle) {
+    WARNING_PENDING_REVEAL_UNTIL_MS.store(0, Ordering::Release);
     if let Some(win) = app.get_webview_window("warning") {
-        let _ = win.destroy();
+        let _ = win.set_always_on_top(false);
+        let _ = win.hide();
+        suspend_webview_memory(&win);
     }
     if !is_main_visible(app) {
         let armed = app
